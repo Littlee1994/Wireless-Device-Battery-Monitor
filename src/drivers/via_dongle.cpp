@@ -80,29 +80,50 @@ int PmoQuery(HidDev& d, USHORT* paired) {
     return level;
 }
 
-// --- VIA -------------------------------------------------------------------------------------
+// --- VIA (探针版) ---------------------------------------------------------------------------
+
+std::wstring g_viaHex = L"none";
 
 int ViaQuery(HidDev& d) {
     std::vector<BYTE> req(d.coll().outLen(), 0);
     req[1] = 0x08;
     req[2] = 0x00;
     req[3] = 0x07;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        std::vector<BYTE> r = Ask(d, req, { 0x08, 0x00, 0x07 }, 600);
-        if (r.size() >= 4) return (r[3] >= 1 && r[3] <= 100) ? r[3] : -1;
+    
+    d.Flush();
+    if (!d.Write(req)) {
+        g_viaHex = L"write_fail";
+        return -1;
     }
-    // 【测试修改】：强制返回 50%，如果依然显示 unsupported，说明这段代码根本没跑！
-    return 50; 
+    
+    ULONGLONG end = GetTickCount64() + 1000; // 延长等待时间到 1 秒
+    while (GetTickCount64() < end) {
+        std::vector<BYTE> r;
+        int left = (int)(end - GetTickCount64());
+        int n = d.Read(r, left);
+        if (n > 0) {
+            // 只要收到任何数据，就把前8个字节转成十六进制
+            g_viaHex = L"";
+            wchar_t buf[10];
+            for (int i = 0; i < n && i < 8; i++) {
+                swprintf(buf, 10, L"%02X ", r[i]);
+                g_viaHex += buf;
+            }
+            
+            // 如果确实是标准 VIA 回复 (08 00 07)
+            if (r[0] == 0x08 && n >= 4) {
+                int level = (r[3] >= 1 && r[3] <= 100) ? r[3] : -1;
+                if (level > 0) return level;
+            }
+        }
+    }
+    
+    if (g_viaHex.empty()) g_viaHex = L"timeout";
+    return -1;
 }
 
 std::wstring ViaName(const HidColl& c) {
-    std::wstring name = HidProduct(c);
-    if (name.find(L"Dongle") != std::wstring::npos) return L"Wireless keyboard";
-    for (const wchar_t* suffix : { L" 2.4G", L" Wireless" }) {
-        size_t n = wcslen(suffix);
-        if (name.size() > n && name.compare(name.size() - n, n, suffix) == 0) name.resize(name.size() - n);
-    }
-    return name.empty() ? L"Wireless keyboard" : name;
+    return L"EVO80 [" + g_viaHex + L"]"; // 把抓到的数据直接显示在名字里
 }
 
 // --- per-product state across polls ---------------------------------------------------------
@@ -142,8 +163,6 @@ DeviceStatus Make(USHORT keyPid, const std::wstring& name, const wchar_t* via, i
 }
 
 bool PollCable(PollContext& ctx, USHORT pid) {
-    // 【测试修改】：注释掉抢占检查
-    // if (ctx.IsClaimed(kVid, pid)) return false;
     auto colls = ctx.Find(kVid, pid, IsRawHid);
     if (colls.empty()) {
         g_state.erase(pid);
@@ -165,8 +184,6 @@ bool PollCable(PollContext& ctx, USHORT pid) {
 }
 
 void PollDongle(PollContext& ctx, bool cableAnswered) {
-    // 【测试修改】：注释掉抢占检查，强制让 via_dongle 去读取它
-    // if (ctx.IsClaimed(kVid, kDongle)) return;
     auto colls = ctx.Find(kVid, kDongle, [](const HidColl& c) { return IsRawHid(c) && c.outLen() == 33; });
     if (colls.empty()) {
         g_state.erase(kDongle);
@@ -181,31 +198,13 @@ void PollDongle(PollContext& ctx, bool cableAnswered) {
     const HidColl& c = *colls.front();
     HidDev d;
     if (!d.Open(c)) return;
-    Proto order[2] = { Proto::Pmo, Proto::Via };
     
-    if (st.proto == Proto::Via || (st.proto == Proto::Unknown && (HidProduct(c).find(L"URX") != std::wstring::npos || HidProduct(c).find(L"EVO80") != std::wstring::npos)))
-        std::swap(order[0], order[1]);
-        
-    int tries = st.proto == Proto::Unknown ? 2 : 1;
-    for (int i = 0; i < tries; ++i) {
-        if (order[i] == Proto::Pmo) {
-            USHORT paired = 0;
-            int level = PmoQuery(d, &paired);
-            if (level < 0) continue;
-            if (paired) st.paired = paired;
-            Answered(st, Proto::Pmo);
-            USHORT keyPid = st.paired ? st.paired : kDongle;
-            const wchar_t* name = PmoName(keyPid);
-            ctx.Add(Make(keyPid, name ? name : L"Wireless keyboard", L"2.4 GHz receiver", level), kVid, kDongle);
-            return;
-        }
-        int level = ViaQuery(d);
-        if (level < 0) continue;
-        Answered(st, Proto::Via);
-        ctx.Add(Make(kDongle, ViaName(c), L"2.4 GHz receiver", level), kVid, kDongle);
-        return;
-    }
-    Missed(st);
+    // 因为知道设备名是 EVO80，我们直接强制走 VIA 查询
+    int level = ViaQuery(d);
+    
+    // 不管成没成功，都把设备强行加进去，以便我们在菜单里看到它的名字（包含抓到的数据）
+    Answered(st, Proto::Via);
+    ctx.Add(Make(kDongle, ViaName(c), L"2.4 GHz receiver", level), kVid, kDongle);
 }
 
 }  // namespace
