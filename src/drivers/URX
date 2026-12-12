@@ -81,7 +81,7 @@ std::vector<BYTE> Ask(HidDev& d, const std::vector<BYTE>& req, std::initializer_
         std::vector<BYTE> r;
         int n = d.Read(r, left);  // report id 0 is stripped: r[0] is the first payload byte
         if (n < 0) return {};
-        if (n < (int)echo.size() + 6 || !std::equal(echo.begin(), echo.end(), r.begin())) continue;  // e.g. a status push
+        if (n < (int)echo.size() || !std::equal(echo.begin(), echo.end(), r.begin())) continue;  // e.g. a status push
         r.resize(n);
         return r;
     }
@@ -132,7 +132,7 @@ int ViaQuery(HidDev& d) {
     req[3] = 0x07;                                // value 7: battery level
     for (int attempt = 0; attempt < 2; ++attempt) {  // the first request can be missed while the link wakes up
         std::vector<BYTE> r = Ask(d, req, { 0x08, 0x00, 0x07 }, 600);
-        if (!r.empty()) return (r[3] >= 1 && r[3] <= 100) ? r[3] : -1;
+        if (r.size() >= 4) return (r[3] >= 1 && r[3] <= 100) ? r[3] : -1;
     }
     return -1;
 }
@@ -227,7 +227,7 @@ void PollDongle(PollContext& ctx, bool cableAnswered) {
     HidDev d;
     if (!d.Open(c)) return;
     Proto order[2] = { Proto::Pmo, Proto::Via };
-    if (st.proto == Proto::Via || (st.proto == Proto::Unknown && HidProduct(c).find(L"URX") != std::wstring::npos))
+    if (st.proto == Proto::Via || (st.proto == Proto::Unknown && (HidProduct(c).find(L"URX") != std::wstring::npos || HidProduct(c).find(L"EVO80") != std::wstring::npos)))
         std::swap(order[0], order[1]);
     int tries = st.proto == Proto::Unknown ? 2 : 1;  // once known, only ask the protocol that answered
     for (int i = 0; i < tries; ++i) {
