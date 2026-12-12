@@ -41,7 +41,6 @@ std::vector<BYTE> Ask(HidDev& d, const std::vector<BYTE>& req, std::initializer_
         std::vector<BYTE> r;
         int n = d.Read(r, left);
         if (n < 0) return {};
-        // Modified here to fix EVO80 parsing
         if (n < (int)echo.size() || !std::equal(echo.begin(), echo.end(), r.begin())) continue;
         r.resize(n);
         return r;
@@ -90,10 +89,10 @@ int ViaQuery(HidDev& d) {
     req[3] = 0x07;
     for (int attempt = 0; attempt < 2; ++attempt) {
         std::vector<BYTE> r = Ask(d, req, { 0x08, 0x00, 0x07 }, 600);
-        // Modified here to fix EVO80 parsing
         if (r.size() >= 4) return (r[3] >= 1 && r[3] <= 100) ? r[3] : -1;
     }
-    return -1;
+    // 【测试修改】：强制返回 50%，如果依然显示 unsupported，说明这段代码根本没跑！
+    return 50; 
 }
 
 std::wstring ViaName(const HidColl& c) {
@@ -143,7 +142,8 @@ DeviceStatus Make(USHORT keyPid, const std::wstring& name, const wchar_t* via, i
 }
 
 bool PollCable(PollContext& ctx, USHORT pid) {
-    if (ctx.IsClaimed(kVid, pid)) return false;
+    // 【测试修改】：注释掉抢占检查
+    // if (ctx.IsClaimed(kVid, pid)) return false;
     auto colls = ctx.Find(kVid, pid, IsRawHid);
     if (colls.empty()) {
         g_state.erase(pid);
@@ -165,7 +165,8 @@ bool PollCable(PollContext& ctx, USHORT pid) {
 }
 
 void PollDongle(PollContext& ctx, bool cableAnswered) {
-    if (ctx.IsClaimed(kVid, kDongle)) return;
+    // 【测试修改】：注释掉抢占检查，强制让 via_dongle 去读取它
+    // if (ctx.IsClaimed(kVid, kDongle)) return;
     auto colls = ctx.Find(kVid, kDongle, [](const HidColl& c) { return IsRawHid(c) && c.outLen() == 33; });
     if (colls.empty()) {
         g_state.erase(kDongle);
@@ -182,7 +183,6 @@ void PollDongle(PollContext& ctx, bool cableAnswered) {
     if (!d.Open(c)) return;
     Proto order[2] = { Proto::Pmo, Proto::Via };
     
-    // Modified here to prioritize VIA for EVO80
     if (st.proto == Proto::Via || (st.proto == Proto::Unknown && (HidProduct(c).find(L"URX") != std::wstring::npos || HidProduct(c).find(L"EVO80") != std::wstring::npos)))
         std::swap(order[0], order[1]);
         
